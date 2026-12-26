@@ -1,4 +1,4 @@
-"""Periodic latest-query selection. Keep positions implicit in already rotated keys."""
+"""Periodic query-window selection. Keep positions implicit in already rotated keys."""
 
 from dataclasses import dataclass
 from time import perf_counter
@@ -15,8 +15,13 @@ class Compression:
     interval: int
     pool_width: int = 7
     backend: str = "reference"
+    observation: int = 1
+    sink: int = 0
+    layer_selection: str = "independent"
 
     def __post_init__(self):
+        if self.layer_selection not in ("independent", "max", "rank"):
+            raise ValueError("layer_selection 仅支持 independent、max 或 rank")
         if self.backend not in ("reference", "triton"):
             raise ValueError("压缩 backend 仅支持 reference 或 triton")
         if (
@@ -33,6 +38,14 @@ class Compression:
             or self.recent >= self.keep
         ):
             raise ValueError("需要 0 < recent < keep，interval > 0")
+
+        if (
+            type(self.observation) is not int
+            or not 1 <= self.observation <= self.recent
+        ):
+            raise ValueError("观察窗口必须在 1 到 recent 之间")
+        if type(self.sink) is not int or not 0 <= self.sink <= self.keep - self.recent:
+            raise ValueError("保护前缀不能超过历史预算")
 
     @property
     def trigger(self):
@@ -66,13 +79,20 @@ class Compression:
 
     def rank(self, layers, k, v):
         for d in layers:
-            if not isinstance(d, Qwen35KVDelta) or d.query is None:
-                raise ValueError("压缩需要packed路径提供最新Query")
+            if (
+                not isinstance(d, Qwen35KVDelta)
+                or d.query is None
+                or d.query.ndim not in (2, 3)
+                or d.query_count != min(self.observation, d.key.shape[2])
+                or d.query.shape[0] % k.shape[1]
+                or d.query.shape[-1] != k.shape[-1]
+            ):
+                raise ValueError("压缩需要 packed 路径提供与 KV 匹配的 Query 窗口")
 
         num_layers, h, _, d = k.shape
         q = torch.stack([x.query for x in layers]).reshape(num_layers, h, -1, d)
         scores = (q.float() @ k.float().transpose(-1, -2)) * (d**-0.5)
-        best = self.best_indices(scores)
+        best = self.best_indices(scores, layers[0].query_count, num_layers)
 
         def pack(t):
             return torch.cat(
@@ -85,8 +105,16 @@ class Compression:
 
         return tuple(zip(pack(k).split(1), pack(v).split(1)))
 
-    def best_indices(self, scores):
+    def best_indices(self, scores, window=1, num_layers=1):
         """两种后端共享同一套 GQA 评分、邻域平滑和 Top-K 规则。"""
+        # 每个 Query 头内按时间排列。早期 Query 看不到窗口内更晚的 K。
+        # 只遮住最后 W 列，避免为完整历史生成三角掩码。
+        if window > 1:
+            tail = scores[..., -window:].unflatten(2, (-1, window))
+            future = torch.ones(
+                window, window, dtype=torch.bool, device=scores.device
+            ).triu(1)
+            tail.masked_fill_(future, float("-inf"))
         importance = scores.softmax(-1).mean(2)
         importance = importance[:, :, : -self.recent]
         if self.pool_width > 1:
@@ -97,11 +125,36 @@ class Compression:
                 self.pool_width // 2,
                 count_include_pad=False,
             )
-        return (
+        if self.layer_selection != "independent":
+            # 按请求和 KV 头独立聚合，不能将不同请求的历史混在一起。
+            # 自首次压缩起，同一 KV 头各层始终共享原始位置，才能比较物理下标。
+            per_layer = importance.unflatten(0, (-1, num_layers))
+            if self.layer_selection == "max":
+                mass = per_layer.sum(-1, keepdim=True).clamp_min(1e-12)
+                importance = (per_layer / mass).amax(1)
+            else:
+                # 层内名次从 0 开始。优先最好名次，再用平均名次打破平局。
+                order = per_layer.argsort(dim=-1, descending=True, stable=True)
+                ranks = torch.empty_like(order)
+                ranks.scatter_(
+                    -1,
+                    order,
+                    torch.arange(order.size(-1), device=order.device).expand_as(order),
+                )
+                importance = -ranks.amin(1).float() - ranks.float().mean(
+                    1
+                ) / order.size(-1)
+        # 前缀始终按时间顺序保留，下一轮仍位于物理序列开头。
+        if self.sink:
+            importance[..., : self.sink] = float("inf")
+        selected = (
             importance.topk(self.keep - self.recent, sorted=False)
             .indices.sort(-1)
             .values
         )
+        if self.layer_selection != "independent":
+            selected = selected.repeat_interleave(num_layers, dim=0)
+        return selected
 
 
 class CompressionMeter:

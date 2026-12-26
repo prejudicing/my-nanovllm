@@ -30,6 +30,13 @@ class Qwen35KVDelta:
     query: torch.Tensor | None = None
 
     @property
+    def query_count(self):
+        # Decode 或单 Query 仍为 [头, 维度]。多 Query 额外带一个时间维。
+        if self.query is None:
+            return 0
+        return 1 if self.query.ndim == 2 else self.query.shape[1]
+
+    @property
     def start(self):
         return 0 if self.past is None else self.past.num_tokens
 

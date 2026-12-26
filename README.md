@@ -101,3 +101,5 @@ Qwen3.5优化路径现默认启用合并投影和无padding变长批量；TP模�
 Qwen3.5 现可选周期性 KV 压缩、单卡 Decode CUDA Graph、块量化 FP8 文本权重加载，以及独立的贪心 MTP 原型。参见[使用方法、实验结果与限制](docs/qwen35-compression.md)。
 
 新增[4B 双卡验证](docs/qwen35-4b.md)、[双卡分页压缩与检索实测](docs/qwen35-paged-compression.md)、[FP8 分片加载验证](docs/qwen35-fp8-validation.md)和[单卡 MTP 对照](docs/qwen35-mtp-validation.md)。压缩默认保留参考路径，使用 `compression` 字典的 `backend="triton"` 可启用批量直接写页。
+
+[Needle 逐层诊断与跨层选取实验](docs/qwen35-needle.md)记录了重复背景和自然段落下的相反结果，默认保留逐层独立选择。

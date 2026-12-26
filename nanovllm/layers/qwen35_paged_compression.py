@@ -108,7 +108,8 @@ def compact_batch(pool, jobs, policy):
             if (
                 layer.start != first.start
                 or layer.query is None
-                or layer.query.ndim != 2
+                or layer.query.ndim not in (2, 3)
+                or layer.query_count != min(policy.observation, layer.key.shape[2])
                 or layer.query.shape[-1] != pool.head_dim
                 or not layer.query.shape[0]
                 or not layer.query.is_floating_point()
@@ -161,7 +162,7 @@ def _run(pool, jobs, policy, past, length):
         bd,
         16,
     )
-    best = policy.best_indices(scores)
+    best = policy.best_indices(scores, layers[0].query_count, num_layers)
     recent = torch.arange(length - policy.recent, length, device=device)
     selected = torch.cat((best, recent.expand(b * num_layers, h, -1)), -1)
     _compact[(triton.cdiv(policy.keep, 8), b * num_layers * h, 2)](

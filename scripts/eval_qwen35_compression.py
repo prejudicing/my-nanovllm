@@ -11,7 +11,22 @@ import torch
 from benchmark_qwen35 import Qwen35Engine, SamplingParams, measure_workload
 
 
-def tasks(tokenizer, args):
+def retrieval_rows(path):
+    data = Path(path)
+    if (
+        hashlib.sha256(data.read_bytes()).hexdigest()
+        != "cb45b11a4133c6bc1d6a44b0f8e701335ff1e543195db1103472e575857f7f64"
+    ):
+        raise ValueError("Unexpected LongBench archive")
+    with zipfile.ZipFile(data) as archive:
+        rows = sorted(
+            map(json.loads, archive.open("data/passage_retrieval_en.jsonl")),
+            key=lambda r: r["length"],
+        )
+    return rows
+
+
+def tasks(tokenizer, args, background_archive=None):
     def encode(prompt):
         return tokenizer.apply_chat_template(
             [dict(role="user", content=prompt)],
@@ -21,31 +36,39 @@ def tasks(tokenizer, args):
             return_dict=False,
         )
 
+    if background_archive:
+        # 跳过上轮用作段落检索的前 32 条，保持密码和相对插入深度不变。
+        backgrounds = retrieval_rows(background_archive)[32 : 32 + args.samples]
+        if len(backgrounds) != args.samples:
+            raise ValueError("自然背景样本不足")
     for i in range(args.samples):
         number = str(72519 + i * 127)
         background = "Clouds drift slowly across the valley. " * 750
-        split = len(background) * (i + 1) // (args.samples + 1)
+        if background_archive:
+            tokens = tokenizer.encode(
+                backgrounds[i]["context"], add_special_tokens=False
+            )[:6000]
+            if len(tokens) < 6000:
+                raise ValueError("自然背景不足 6000 tokens")
+            split = len(tokens) * (i + 1) // (args.samples + 1)
+            left, right = (
+                tokenizer.decode(tokens[:split]),
+                tokenizer.decode(tokens[split:]),
+            )
+        else:
+            split = len(background) * (i + 1) // (args.samples + 1)
+            left, right = background[:split], background[split:]
         prompt = (
-            background[:split]
+            left
             + "\nThe secret vault code is "
             + number
             + ".\n"
-            + background[split:]
+            + right
             + "\nWhat is the secret vault code? Answer with just the number."
         )
         yield "needle", str(i), encode(prompt), number
     if args.longbench:
-        data = Path(args.longbench)
-        if (
-            hashlib.sha256(data.read_bytes()).hexdigest()
-            != "cb45b11a4133c6bc1d6a44b0f8e701335ff1e543195db1103472e575857f7f64"
-        ):
-            raise ValueError("Unexpected LongBench archive")
-        with zipfile.ZipFile(data) as archive:
-            rows = sorted(
-                map(json.loads, archive.open("data/passage_retrieval_en.jsonl")),
-                key=lambda r: r["length"],
-            )
+        rows = retrieval_rows(args.longbench)
         for row in rows[: args.samples]:
             prompt = (
                 row["context"]
@@ -73,9 +96,21 @@ def main():
     p.add_argument("--trials", type=int, default=3)
     p.add_argument("--output", default="artifacts/compression-35.json")
     p.add_argument("--graph", action="store_true")
+    p.add_argument(
+        "--only",
+        choices=("baseline", "compressed"),
+        help="单独重跑指定配置，默认两组都执行",
+    )
     p.add_argument("--length", type=int, default=4096)
     p.add_argument("--keep", type=int, default=1024)
     p.add_argument("--recent", type=int, default=256)
+    p.add_argument("--observation", type=int, default=1)
+    p.add_argument(
+        "--layer-selection",
+        choices=("independent", "max", "rank"),
+        default="independent",
+    )
+    p.add_argument("--sink", type=int, default=0)
     p.add_argument("--pool-width", type=int, default=7)
     p.add_argument("--interval", type=int, default=512)
     args = p.parse_args()
@@ -93,10 +128,13 @@ def main():
     def save():
         path.write_text(json.dumps(result, indent=2, ensure_ascii=False))
 
-    for mode in ["baseline", "compressed"]:
+    for mode in [args.only] if args.only else ["baseline", "compressed"]:
         policy = (
             dict(
                 keep=args.keep,
+                observation=args.observation,
+                layer_selection=args.layer_selection,
+                sink=args.sink,
                 backend=args.compression_backend,
                 recent=args.recent,
                 interval=args.interval,

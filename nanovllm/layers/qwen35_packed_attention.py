@@ -107,6 +107,17 @@ def flash_packed_attention(q, k, v, past, lengths, cu, owner, scale, meta=None):
     return (output.float() * a + history.float() * b).to(q.dtype)
 
 
+def _observe(q, offset, n, policy):
+    if policy is None:
+        return None
+    end = offset + n
+    window = min(n, policy.observation)
+    if window == 1:
+        return q[end - 1]
+    # 仅使用当前请求本轮的后缀，不能跨越 packed 请求边界。
+    return q[end - window : end].transpose(0, 1)
+
+
 def attention_packed(layer, x, positions, past, lengths, cu, owner, backend, meta=None):
     pq, pk, pv = layer.project_qkv(x)
     q, gate = pq.view(-1, layer.num_heads, 2 * layer.head_dim).chunk(2, -1)
@@ -128,7 +139,7 @@ def attention_packed(layer, x, positions, past, lengths, cu, owner, backend, met
                     p,
                     k[offset : offset + n].transpose(0, 1)[None],
                     v[offset : offset + n].transpose(0, 1)[None],
-                    q[offset + n - 1] if getattr(layer, "compression", None) else None,
+                    _observe(q, offset, n, getattr(layer, "compression", None)),
                 )
             )
             offset += n
@@ -149,7 +160,10 @@ def attention_packed(layer, x, positions, past, lengths, cu, owner, backend, met
             if getattr(layer, "compression", None):
                 new.append(
                     Qwen35KVDelta(
-                        handle, keys[:, :, -n:], values[:, :, -n:], q[offset + n - 1]
+                        handle,
+                        keys[:, :, -n:],
+                        values[:, :, -n:],
+                        _observe(q, offset, n, layer.compression),
                     )
                 )
             else:
