@@ -24,9 +24,15 @@ def check_recovery(engine, prompt):
     old = states.get(seq)
     stats = engine.cache_stats()
     # rank 1 已提交临时页。让 rank 0 写入失败，迫使两端恢复旧映射。
-    with patch.object(
-        states.kv_pool, "_write_suffix", side_effect=RuntimeError("injected")
-    ):
+    failure = RuntimeError("injected")
+    if states.plan.compression.backend == "triton":
+        fault = patch(
+            "nanovllm.layers.qwen35_paged_compression.compact_batch",
+            side_effect=failure,
+        )
+    else:
+        fault = patch.object(states.kv_pool, "_write_suffix", side_effect=failure)
+    with fault:
         try:
             engine.step()
         except RuntimeError as error:
@@ -143,6 +149,9 @@ def main():
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--tp", type=int, choices=(1, 2), required=True)
     parser.add_argument("--backend", choices=("flash", "reference"), default="flash")
+    parser.add_argument(
+        "--compression-backend", choices=("reference", "triton"), default="reference"
+    )
     args = parser.parse_args()
     ref = load_file(args.reference / "reference.safetensors")
     options = dict(
@@ -155,13 +164,19 @@ def main():
         attention_backend=args.backend,
         dtype=torch.bfloat16,
     )
-    report = dict(tp=args.tp, backend=args.backend)
+    report = dict(
+        tp=args.tp, backend=args.backend, compression_backend=args.compression_backend
+    )
     for compressed in (False, True):
         engine = Qwen35Engine.from_pretrained(
             args.model,
             **options,
             max_num_batched_tokens=6 if compressed else 2,
-            compression=dict(keep=8, recent=4, interval=4) if compressed else None,
+            compression=dict(
+                backend=args.compression_backend, keep=8, recent=4, interval=4
+            )
+            if compressed
+            else None,
         )
         try:
             if compressed:
@@ -176,7 +191,9 @@ def main():
         args.model,
         **options,
         max_num_batched_tokens=320,
-        compression=dict(keep=128, recent=32, interval=256),
+        compression=dict(
+            backend=args.compression_backend, keep=128, recent=32, interval=256
+        ),
     )
     try:
         report["pages"] = check_page_reuse(engine)

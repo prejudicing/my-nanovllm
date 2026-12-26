@@ -91,6 +91,12 @@ class Qwen35Engine:
             and "full_attention" in model.config.layer_types
         ):
             raise ValueError("压缩需要分页KV及packed批量")
+        if (
+            compression
+            and compression.backend == "triton"
+            and weight.device.type != "cuda"
+        ):
+            raise ValueError("Triton 压缩需要 CUDA")
         for layer in model.model.layers:
             if layer.layer_type == "full_attention":
                 layer.self_attn.compression = compression

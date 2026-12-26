@@ -1,6 +1,11 @@
 """Matched BF16/Flash compression trials, retrieval and fixed-budget admission."""
 
-import argparse, hashlib, json, re, zipfile, gc
+import argparse
+import hashlib
+import json
+import re
+import zipfile
+import gc
 from pathlib import Path
 import torch
 from benchmark_qwen35 import Qwen35Engine, SamplingParams, measure_workload
@@ -60,6 +65,10 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--model", default="models/Qwen3.5-0.8B-reference")
     p.add_argument("--longbench")
+    p.add_argument("--tp", type=int, choices=(1, 2), default=1)
+    p.add_argument(
+        "--compression-backend", choices=("reference", "triton"), default="reference"
+    )
     p.add_argument("--samples", type=int, default=3)
     p.add_argument("--trials", type=int, default=3)
     p.add_argument("--output", default="artifacts/compression-35.json")
@@ -88,6 +97,7 @@ def main():
         policy = (
             dict(
                 keep=args.keep,
+                backend=args.compression_backend,
                 recent=args.recent,
                 interval=args.interval,
                 pool_width=args.pool_width,
@@ -98,13 +108,14 @@ def main():
         e = Qwen35Engine.from_pretrained(
             args.model,
             device="cuda",
+            tensor_parallel_size=args.tp,
             dtype=torch.bfloat16,
             greedy=True,
             attention_backend="flash",
             use_paged_kv=True,
             max_model_len=16384,
             max_requests=8,
-            cache_budget_bytes=512 * 2**20,
+            cache_budget_bytes=512 * 2**20 // args.tp,
             max_num_batched_tokens=512,
             compression=policy,
             cuda_graph=args.graph,

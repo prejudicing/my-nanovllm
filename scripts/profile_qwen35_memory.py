@@ -25,21 +25,24 @@ def gpu_state():
 
 
 def profile_selection(engine, prompts):
-    # 只在独立诊断轮重置 rank 0 峰值。增量包含选取结果，排除后续写页。
+    # 只在独立诊断轮重置 rank 0 峰值。参考路径包含选取结果，融合路径包含写页。
     meter = engine.executor.states.meter
-    original = meter.measure
+    method = (
+        "publish" if engine.cache_plan.compression.backend == "triton" else "measure"
+    )
+    original = getattr(meter, method)
     samples = []
 
-    def measured(policy, layers):
+    def measured(*args, **kwargs):
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start = torch.cuda.memory_allocated()
-        result = original(policy, layers)
+        result = original(*args, **kwargs)
         torch.cuda.synchronize()
         samples.append(torch.cuda.max_memory_allocated() - start)
         return result
 
-    with patch.object(meter, "measure", measured):
+    with patch.object(meter, method, measured):
         measure_workload(engine, prompts, 2)
     return samples
 
@@ -50,6 +53,9 @@ def main():
     p.add_argument("--model", default="models/Qwen3.5-0.8B-reference")
     p.add_argument("--tp", type=int, choices=(1, 2), default=1)
     p.add_argument("--compressed", action="store_true")
+    p.add_argument(
+        "--compression-backend", choices=("reference", "triton"), default="reference"
+    )
     p.add_argument("--utilization", type=float, help="省略时两卡合计或单卡固定 512 MiB")
     p.add_argument("--warmup", type=int, default=2)
     p.add_argument("--repeat", type=int, default=5)
@@ -70,7 +76,13 @@ def main():
     )
     prompts = [[17, 392, 828, 72] * 2048 for _ in range(2)]
     policy = (
-        dict(keep=3072, recent=512, interval=1024, pool_width=7)
+        dict(
+            keep=3072,
+            recent=512,
+            interval=1024,
+            pool_width=7,
+            backend=args.compression_backend,
+        )
         if args.compressed
         else None
     )
@@ -109,7 +121,12 @@ def main():
             report["trials"].append(trial)
             engine.completed.clear()
         if policy:
-            report["rank0_selection_extra_bytes"] = profile_selection(engine, prompts)
+            key = (
+                "rank0_selection_extra_bytes"
+                if args.compression_backend == "reference"
+                else "rank0_compact_extra_bytes"
+            )
+            report[key] = profile_selection(engine, prompts)
         report["summary"] = {}
         for key in (
             "ttft_ms",

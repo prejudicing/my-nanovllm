@@ -14,8 +14,11 @@ class Compression:
     recent: int
     interval: int
     pool_width: int = 7
+    backend: str = "reference"
 
     def __post_init__(self):
+        if self.backend not in ("reference", "triton"):
+            raise ValueError("压缩 backend 仅支持 reference 或 triton")
         if (
             type(self.pool_width) is not int
             or self.pool_width < 1
@@ -69,21 +72,7 @@ class Compression:
         num_layers, h, _, d = k.shape
         q = torch.stack([x.query for x in layers]).reshape(num_layers, h, -1, d)
         scores = (q.float() @ k.float().transpose(-1, -2)) * (d**-0.5)
-        importance = scores.softmax(-1).mean(2)
-        importance = importance[:, :, : -self.recent]
-        if self.pool_width > 1:
-            importance = torch.nn.functional.avg_pool1d(
-                importance,
-                self.pool_width,
-                1,
-                self.pool_width // 2,
-                count_include_pad=False,
-            )
-        best = (
-            importance.topk(self.keep - self.recent, sorted=False)
-            .indices.sort(-1)
-            .values
-        )
+        best = self.best_indices(scores)
 
         def pack(t):
             return torch.cat(
@@ -95,6 +84,24 @@ class Compression:
             )
 
         return tuple(zip(pack(k).split(1), pack(v).split(1)))
+
+    def best_indices(self, scores):
+        """两种后端共享同一套 GQA 评分、邻域平滑和 Top-K 规则。"""
+        importance = scores.softmax(-1).mean(2)
+        importance = importance[:, :, : -self.recent]
+        if self.pool_width > 1:
+            importance = torch.nn.functional.avg_pool1d(
+                importance,
+                self.pool_width,
+                1,
+                self.pool_width // 2,
+                count_include_pad=False,
+            )
+        return (
+            importance.topk(self.keep - self.recent, sorted=False)
+            .indices.sort(-1)
+            .values
+        )
 
 
 class CompressionMeter:
@@ -125,7 +132,7 @@ class CompressionMeter:
             self.ms += (perf_counter() - start) * 1000
         return pairs
 
-    def publish(self, pool, updates, replace):
+    def publish(self, pool, updates, replace, compact=None):
         cuda = pool.storage.is_cuda
         if cuda:
             a, b = (
@@ -134,7 +141,7 @@ class CompressionMeter:
             )
             a.record()
         start = perf_counter()
-        handles = pool.append_many(updates, replace)
+        handles = pool.append_many(updates, replace, compact=compact)
         if cuda:
             b.record()
             self.publications.append((a, b))

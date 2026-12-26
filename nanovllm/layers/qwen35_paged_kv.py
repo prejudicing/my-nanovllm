@@ -115,7 +115,7 @@ class Qwen35PagedKVPool:
         entry = self._entries.get(seq_id)
         return () if entry is None else entry.blocks
 
-    def _validate(self, updates, replace):
+    def _validate(self, updates, replace, compact=None):
         if self.storage is None:
             raise RuntimeError("分页KV池已关闭")
         if len({seq_id for seq_id, _ in updates}) != len(updates):
@@ -127,6 +127,8 @@ class Qwen35PagedKVPool:
             length = None
             for layer_index, pair in enumerate(layers):
                 delta = isinstance(pair, Qwen35KVDelta)
+                if compact is not None and seq_id in replace and not delta:
+                    raise ValueError("直接压缩只接受分页 KV 后缀")
                 if delta:
                     if pair.past is not None:
                         self.validate_handle(pair.past)
@@ -160,6 +162,10 @@ class Qwen35PagedKVPool:
                         raise ValueError("各层K/V长度必须一致")
             old = self._entries.get(seq_id)
             if seq_id in replace:
+                if compact is not None:
+                    if length < compact.trigger or length > self.max_model_len:
+                        raise ValueError("待压缩长度不合法")
+                    length = compact.keep
                 old = None
             start = 0 if old is None else old.num_tokens
             if not start <= length <= self.max_model_len or length == 0:
@@ -209,9 +215,10 @@ class Qwen35PagedKVPool:
                     )
 
     @torch.no_grad()
-    def append_many(self, updates, replace=()):
+    def append_many(self, updates, replace=(), *, compact=None):
         """接收完整KV或KVDelta，只复制后缀；旧前缀被视为不可变。"""
-        plans = self._validate(updates, replace)
+        plans = self._validate(updates, replace, compact)
+        jobs = []
         reserved, prepared, handles = [], {}, {}
         try:
             for seq_id, layers, old, start, length, needed in plans:
@@ -222,12 +229,20 @@ class Qwen35PagedKVPool:
                 if old is None:
                     self._generation += 1
                 generation = self._generation if old is None else old.generation
-                self._write_suffix(layers, blocks, start, length)
+                if compact is not None and seq_id in replace:
+                    jobs.append((layers, blocks))
+                else:
+                    self._write_suffix(layers, blocks, start, length)
                 prepared[seq_id] = _Entry(generation, length, blocks)
                 handles[seq_id] = tuple(
                     Qwen35PagedKV(self, seq_id, generation, i, length, blocks)
                     for i in range(self.num_layers)
                 )
+            if jobs:
+                # 旧页仍属于原请求。整批写入成功前不发布新映射，失败只归还暂存页。
+                from nanovllm.layers.qwen35_paged_compression import compact_batch
+
+                compact_batch(self, jobs, compact)
         except Exception:
             self._free.extendleft(reversed(reserved))
             raise

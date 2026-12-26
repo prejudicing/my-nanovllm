@@ -399,25 +399,27 @@ class Qwen35LinearStatePool(Qwen35RequestStateManager):
             kv_updates = []
             replace = set()
             removed = 0
+            policy = self.plan.compression
+            compact = policy if policy and policy.backend == "triton" else None
             for seq_id, state in updates:
                 pairs = tuple(state.layers[i] for i in self.plan.layout.full_layers)
                 pairs = tuple(
                     pair.read() if isinstance(pair, Qwen35PagedKV) else pair
                     for pair in pairs
                 )
-                policy = self.plan.compression
                 if policy and not all(
                     isinstance(pair, Qwen35KVDelta) for pair in pairs
                 ):
                     raise ValueError("压缩只接受packed KV后缀")
                 if policy and pairs[0].num_tokens >= policy.trigger:
                     removed += pairs[0].num_tokens - policy.keep
-                    pairs = self.meter.measure(policy, pairs)
+                    if compact is None:
+                        pairs = self.meter.measure(policy, pairs)
                     replace.add(seq_id)
                 kv_updates.append((seq_id, pairs))
             # KV仅写未提交后缀；复制失败时线性bank和KV元数据均保持旧版本。
             handles = (
-                self.meter.publish(self.kv_pool, kv_updates, replace)
+                self.meter.publish(self.kv_pool, kv_updates, replace, compact)
                 if replace
                 else self.kv_pool.append_many(kv_updates)
             )

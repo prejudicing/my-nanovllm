@@ -92,8 +92,10 @@ bash scripts/setup_qwen35_reference.sh
 # 图文混合批次：添加 --image /path/to/image.png
 ```
 
-实现与验证范围见 [批量、TP 与公共入口说明](docs/qwen35-batching-tp-llm.md)。本机已验证单卡 GPU 与双进程 CPU/Gloo；双 GPU NCCL 测试需在两卡机器运行。原 Qwen3 配置继续使用原引擎。
+实现与验证范围见 [批量、TP 与公共入口说明](docs/qwen35-batching-tp-llm.md)。已完成[双 RTX 4090 D 的 NCCL 正确性和回滚测试](docs/qwen35-phase1.md)。原 Qwen3 配置继续使用原引擎。
 
 Qwen3.5优化路径现默认启用合并投影和无padding变长批量；TP模式同时切分Embedding/LM Head词表，decode控制消息仅传本轮输入。详见[第十九步实现说明](docs/qwen35-packed-projections-vocab-ipc.md)。
 
 Qwen3.5 现可选周期性 KV 压缩、单卡 Decode CUDA Graph、块量化 FP8 文本权重加载，以及独立的贪心 MTP 原型。参见[使用方法、实验结果与限制](docs/qwen35-compression.md)。
+
+新增[双卡分页压缩与检索实测](docs/qwen35-paged-compression.md)、[FP8 分片加载验证](docs/qwen35-fp8-validation.md)和[单卡 MTP 对照](docs/qwen35-mtp-validation.md)。压缩默认保留参考路径，使用 `compression` 字典的 `backend="triton"` 可启用批量直接写页。

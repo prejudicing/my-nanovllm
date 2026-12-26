@@ -171,7 +171,7 @@ class Extensions(unittest.TestCase):
     def test_graph_slot_reuse_and_dynamic_tables(self):
         m = Qwen35ForCausalLM(self.cfg, device="cuda", dtype=torch.float16)
 
-        def run(graph):
+        def run(graph, backend="reference"):
             e = Qwen35Engine(
                 deepcopy(m),
                 max_requests=2,
@@ -179,7 +179,7 @@ class Extensions(unittest.TestCase):
                 greedy=True,
                 attention_backend="flash",
                 cuda_graph=graph,
-                compression=dict(keep=4, interval=4, recent=2),
+                compression=dict(keep=4, interval=4, recent=2, backend=backend),
             )
             sp = SamplingParams(max_tokens=7, ignore_eos=True)
             ids = [e.add_request(p, sp) for p in [[1, 2, 3, 4, 5, 6], [5, 2, 7, 1, 3]]]
@@ -193,4 +193,6 @@ class Extensions(unittest.TestCase):
             e.close()
             return [e.result(i)["token_ids"] for i in ids]
 
-        self.assertEqual(run(False), run(True))
+        expected = run(False)
+        self.assertEqual(expected, run(True))
+        self.assertEqual(expected, run(True, "triton"))
