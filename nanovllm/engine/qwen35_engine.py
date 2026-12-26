@@ -37,6 +37,7 @@ class Qwen35Engine:
         eos_token_id=None,
         use_state_pool=True,
         cache_budget_bytes=None,
+        gpu_memory_utilization=None,
         use_paged_kv=False,
         attention_backend="reference",
         batching=True,
@@ -93,6 +94,18 @@ class Qwen35Engine:
         for layer in model.model.layers:
             if layer.layer_type == "full_attention":
                 layer.self_attn.compression = compression
+        self.gpu_memory_utilization = gpu_memory_utilization
+        self.gpu_memory_at_plan = None
+        if gpu_memory_utilization is not None:
+            if cache_budget_bytes is not None or not use_paged_kv:
+                raise ValueError(
+                    "自动显存规划需要分页KV，且不能同时指定 cache_budget_bytes"
+                )
+            from nanovllm.engine.qwen35_memory import plan_gpu_memory
+
+            cache_budget_bytes, self.gpu_memory_at_plan = plan_gpu_memory(
+                model, gpu_memory_utilization
+            )
         self.cache_plan = Qwen35CachePlan.build(
             Qwen35CacheLayout.from_config(
                 getattr(model, "cache_config", model.config), weight.dtype
@@ -214,34 +227,42 @@ class Qwen35Engine:
             if model.config.tie_word_embeddings:
                 model.lm_head.weight = model.model.embed_tokens.weight
         tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
-        engine = cls(model, tokenizer, **kwargs)
-        engine.checkpoint_path = path
-        engine.loading_report = loading
+        # 视觉权重只驻留在 rank 0，规划前必须先加载，以免高估可用容量。
+        vision_model = image_processor = None
         if enable_multimodal:
             from nanovllm.models.qwen35_vision import Qwen35VisionModel
 
-            try:
-                vision_config = SimpleNamespace(**raw["vision_config"])
-                full_config = SimpleNamespace(**{**raw, "vision_config": vision_config})
-                engine.image_processor = Qwen35ImageProcessor.from_pretrained(
-                    path, tokenizer, full_config, image_min_pixels, image_max_pixels
-                )
-                engine.vision_model = Qwen35VisionModel(
-                    vision_config, device=device, dtype=dtype
-                ).eval()
-                engine.loading_report = {
-                    **loading,
-                    "vision": engine.vision_model.load_weights(path),
-                }
-            except Exception:
-                engine.close()
-                raise
+            vision_config = SimpleNamespace(**raw["vision_config"])
+            full_config = SimpleNamespace(**{**raw, "vision_config": vision_config})
+            image_processor = Qwen35ImageProcessor.from_pretrained(
+                path, tokenizer, full_config, image_min_pixels, image_max_pixels
+            )
+            vision_model = Qwen35VisionModel(
+                vision_config, device=device, dtype=dtype
+            ).eval()
+            loading = {**loading, "vision": vision_model.load_weights(path)}
+        engine = cls(model, tokenizer, **kwargs)
+        engine.checkpoint_path = path
+        engine.loading_report = loading
+        engine.image_processor = image_processor
+        engine.vision_model = vision_model
         return engine
+
+    def memory_stats(self, *, reset_peak=False):
+        """显式同步并按 rank 返回 CUDA 统计。重置峰值影响本进程所在设备。"""
+        from nanovllm.engine.qwen35_memory import memory_snapshot
+
+        self._check_idle_call()
+        local = memory_snapshot(self, reset_peak)
+        remote = getattr(self.executor, "worker_memory_stats", None)
+        return [local] + (remote(reset_peak) if remote else [])
 
     def cache_stats(self):
         kv = getattr(self.executor.states, "kv_pool", None)
         return {
             **self.cache_plan.summary(),
+            "gpu_memory_utilization": self.gpu_memory_utilization,
+            "gpu_memory_at_plan": self.gpu_memory_at_plan,
             "pooled": isinstance(self.executor.states, Qwen35LinearStatePool),
             "allocated_linear_pool_bytes": getattr(
                 self.executor.states, "allocated_bytes", 0

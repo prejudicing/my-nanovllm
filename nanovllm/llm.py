@@ -18,10 +18,6 @@ class LLM:
             options = dict(kwargs)
             if options.pop("enforce_eager", None) and options.get("cuda_graph"):
                 raise ValueError("enforce_eager 与 cuda_graph 不能同时启用")
-            if "gpu_memory_utilization" in options:
-                raise ValueError(
-                    "Qwen3.5请使用cache_budget_bytes规划缓存；尚未自动估算显存比例"
-                )
             if options.pop("kvcache_block_size", 256) != 256:
                 raise ValueError("公共Qwen3.5入口当前使用256-token缓存块")
             options.setdefault("max_num_seqs", 8)

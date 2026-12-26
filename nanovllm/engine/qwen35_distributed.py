@@ -194,6 +194,8 @@ def worker(
                 engine.executor.release(payload)
                 rope_deltas.pop(payload, None)
                 connection.send(("ok", None))
+            elif command == "memory":
+                connection.send(("ok", engine.memory_stats(reset_peak=payload)[0]))
             elif command == "exit":
                 connection.send(("ok", None))
                 break
@@ -227,13 +229,27 @@ class Qwen35DistributedExecutor(Qwen35RequestExecutor):
         for connection in self.connections:
             connection.send((command, payload))
 
-    def _receive(self):
+    def _receive(self, results=None):
         for connection in self.connections:
             if not connection.poll(self.timeout):
                 raise TimeoutError("TP worker没有在期限内响应")
             status, value = connection.recv()
             if status not in ("ok", "ready"):
                 raise RuntimeError(f"TP worker执行失败：\n{value}")
+
+            if results is not None:
+                results.append(value)
+
+    def worker_memory_stats(self, reset_peak):
+        results = []
+        try:
+            self._send("memory", reset_peak)
+            self._receive(results)
+        except Exception:
+            self._broken = True
+            self.close()
+            raise
+        return results
 
     def _stage(self, seqs, is_prefill):
         if self._closed or self._broken:
