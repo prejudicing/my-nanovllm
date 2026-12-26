@@ -123,8 +123,6 @@ class CompressionMeter:
                 self.ms += first.elapsed_time(last)
         else:
             self.ms += (perf_counter() - start) * 1000
-        self.count += 1
-        self.removed += layers[0].num_tokens - policy.keep
         return pairs
 
     def publish(self, pool, updates, replace):

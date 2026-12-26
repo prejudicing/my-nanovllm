@@ -24,13 +24,19 @@ def checkpoint(manager):
         dict(manager._request_slots),
         deque(manager._free),
         list(manager._banks) if hasattr(manager, "_banks") else None,
+        (manager.meter.count, manager.meter.removed)
+        if hasattr(manager, "meter")
+        else None,
     )
     kv = getattr(manager, "kv_pool", None)
     return state, (dict(kv._entries), deque(kv._free)) if kv is not None else None
 
 
 def restore(manager, saved):
-    (states, slots, free, banks), pages = saved
+    (states, slots, free, banks, counts), pages = saved
+    # worker 可能已提交压缩，但协调端采样失败，此时一起撤销收益。
+    if counts is not None:
+        manager.meter.count, manager.meter.removed = counts
     manager._states, manager._request_slots, manager._free = states, slots, free
     if banks is not None:
         manager._banks = banks

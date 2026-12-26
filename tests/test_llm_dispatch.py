@@ -58,6 +58,37 @@ class PublicEntryTests(unittest.TestCase):
                     [r["token_ids"] for r in actual], [r["token_ids"] for r in expected]
                 )
 
+    def _check_tp_recovery(self, device, backend):
+        from nanovllm.engine.qwen35_engine import Qwen35Engine
+        from scripts.verify_qwen35_tp import check_recovery
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            write_checkpoint(path)
+            engine = Qwen35Engine.from_pretrained(
+                path,
+                device=device,
+                dtype=torch.float32,
+                greedy=True,
+                tensor_parallel_size=2,
+                distributed_backend=backend,
+                max_requests=1,
+                max_num_batched_tokens=6,
+                use_paged_kv=True,
+                compression=dict(keep=8, recent=4, interval=4),
+            )
+            try:
+                check_recovery(engine, list(range(1, 18)))
+            finally:
+                engine.close()
+
+    def test_gloo_compression_recovery(self):
+        self._check_tp_recovery("cpu", "gloo")
+
+    @unittest.skipUnless(torch.cuda.device_count() >= 2, "需要两张GPU验证NCCL")
+    def test_nccl_compression_recovery(self):
+        self._check_tp_recovery("cuda", "nccl")
+
     def test_qwen35_generate_continuous_step_and_context_cleanup(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

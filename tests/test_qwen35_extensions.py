@@ -53,10 +53,13 @@ class Extensions(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "abort"):
                 e.step()
         self.assertEqual(pool.num_used_blocks, 1)
+        meter = e.executor.states.meter
+        self.assertEqual((meter.count, meter.removed), (0, 0))
         torch.testing.assert_close(old.layers[1].read(), before)
         e.step()
         s = e.executor.states.get(seq)
         self.assertEqual((s.num_tokens, s.kv_length), (384, 128))
+        self.assertEqual((meter.count, meter.removed), (1, 256))
         with self.assertRaises(ValueError):
             old.layers[1].read()
         e.step()

@@ -398,6 +398,7 @@ class Qwen35LinearStatePool(Qwen35RequestStateManager):
         if self.kv_pool is not None:
             kv_updates = []
             replace = set()
+            removed = 0
             for seq_id, state in updates:
                 pairs = tuple(state.layers[i] for i in self.plan.layout.full_layers)
                 pairs = tuple(
@@ -410,6 +411,7 @@ class Qwen35LinearStatePool(Qwen35RequestStateManager):
                 ):
                     raise ValueError("压缩只接受packed KV后缀")
                 if policy and pairs[0].num_tokens >= policy.trigger:
+                    removed += pairs[0].num_tokens - policy.keep
                     pairs = self.meter.measure(policy, pairs)
                     replace.add(seq_id)
                 kv_updates.append((seq_id, pairs))
@@ -430,6 +432,9 @@ class Qwen35LinearStatePool(Qwen35RequestStateManager):
                     bank,
                     Qwen35ModelState(tuple(layers), state.num_tokens),
                 )
+            # 耗时记录所有尝试，只有整批写页成功才累计压缩收益。
+            self.meter.count += len(replace)
+            self.meter.removed += removed
         for slot, bank, state in prepared:
             self._banks[slot] = bank
             self._states[slot] = state
