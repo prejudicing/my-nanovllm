@@ -22,6 +22,21 @@ A lightweight vLLM implementation built from scratch.
 pip install git+https://github.com/GeeeekExplorer/nano-vllm.git
 ```
 
+### 本地学习环境（uv）
+
+仓库的 uv 配置使用 Linux/WSL x86_64、Python 3.10–3.12、PyTorch 2.8（CUDA 12.8）以及匹配的 FlashAttention 官方预编译包。
+
+```bash
+uv sync --locked
+./run_example.sh
+```
+
+示例优先读取仓库下的 `models/Qwen3-0.6B`，也可以通过 `--model /模型目录` 指定权重路径。启动脚本默认预留桌面显存，并缩小 prefill 预算。
+
+Triton 首次运行需要 C 编译器和对应 Python 版本的开发头文件。当前机器的 Python 3.12 头文件已放在 `.venv/python-dev`，启动脚本会自动使用；新机器需安装对应的 Python 开发包（Ubuntu Python 3.12 可安装 `python3.12-dev`）。
+
+在 IDE 中选择 `.venv/bin/python` 后，可以跳转到已安装的 FlashAttention Python 接口源码。
+
 ## Model Download
 
 To download the model weights manually, use the following command:

@@ -4,11 +4,13 @@ import torch.nn.functional as F
 import torch.distributed as dist
 
 
+# 张量并行要求切分维度能被 GPU 数整除。
 def divide(numerator, denominator):
     assert numerator % denominator == 0
     return numerator // denominator
 
 
+# 线性层公共参数；PyTorch 权重形状为 [输出维度, 输入维度]。
 class LinearBase(nn.Module):
 
     def __init__(
@@ -23,6 +25,7 @@ class LinearBase(nn.Module):
         self.tp_rank = dist.get_rank()
         self.tp_size = dist.get_world_size()
         self.weight = nn.Parameter(torch.empty(output_size, input_size))
+        # 为参数绑定专用加载函数，读取检查点时只复制本 rank 对应的分片。
         self.weight.weight_loader = self.weight_loader
         if bias:
             self.bias = nn.Parameter(torch.empty(output_size))
@@ -34,6 +37,7 @@ class LinearBase(nn.Module):
         raise NotImplementedError
 
 
+# 每个 rank 保留完整权重，不切分也不做通信。
 class ReplicatedLinear(LinearBase):
 
     def __init__(
@@ -51,6 +55,7 @@ class ReplicatedLinear(LinearBase):
         return F.linear(x, self.weight, self.bias)
 
 
+# 按数学矩阵的输出列切分；在 PyTorch 权重布局中对应维度 0，每个 rank 输出一部分特征。
 class ColumnParallelLinear(LinearBase):
 
     def __init__(
@@ -73,6 +78,7 @@ class ColumnParallelLinear(LinearBase):
         return F.linear(x, self.weight, self.bias)
 
 
+# 把多个列并行投影合并存储，例如 MLP 的 gate/up；各子投影分别切分后拼接。
 class MergedColumnParallelLinear(ColumnParallelLinear):
 
     def __init__(
@@ -86,6 +92,7 @@ class MergedColumnParallelLinear(ColumnParallelLinear):
 
     def weight_loader(self, param: nn.Parameter, loaded_weight: torch.Tensor, loaded_shard_id: int):
         param_data = param.data
+        # 先定位子投影在本地合并参数中的区域，再复制该子投影属于本 rank 的部分。
         shard_offset = sum(self.output_sizes[:loaded_shard_id]) // self.tp_size
         shard_size = self.output_sizes[loaded_shard_id] // self.tp_size
         param_data = param_data.narrow(self.tp_dim, shard_offset, shard_size)
@@ -93,6 +100,7 @@ class MergedColumnParallelLinear(ColumnParallelLinear):
         param_data.copy_(loaded_weight)
 
 
+# 合并 Q/K/V 投影；Q 头与 KV 头数量不同，需要分别计算本地写入偏移。
 class QKVParallelLinear(ColumnParallelLinear):
 
     def __init__(
@@ -128,6 +136,7 @@ class QKVParallelLinear(ColumnParallelLinear):
         param_data.copy_(loaded_weight)
 
 
+# 按输入维度切分（PyTorch 权重维度 1），各 rank 产生完整输出的部分和。
 class RowParallelLinear(LinearBase):
 
     def __init__(
@@ -150,7 +159,9 @@ class RowParallelLinear(LinearBase):
         param_data.copy_(loaded_weight)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # 偏置只在 rank 0 加一次，防止 all_reduce 求和时重复累加。
         y = F.linear(x, self.weight, self.bias if self.tp_rank == 0 else None)
         if self.tp_size > 1:
+            # 将所有 rank 的部分输出逐元素求和，各 rank 得到相同的完整结果。
             dist.all_reduce(y)
         return y

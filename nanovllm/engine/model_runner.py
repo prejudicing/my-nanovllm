@@ -12,6 +12,7 @@ from nanovllm.utils.context import set_context, get_context, reset_context
 from nanovllm.utils.loader import load_model
 
 
+# GPU 执行器：加载权重、分配 KV Cache、准备批次并运行模型。
 class ModelRunner:
 
     def __init__(self, config: Config, rank: int, event: Event | list[Event]):
@@ -23,14 +24,17 @@ class ModelRunner:
         self.rank = rank
         self.event = event
 
+        # 每个 rank 绑定一张 GPU，通过 NCCL 完成张量并行通信；单卡也初始化进程组。
         dist.init_process_group("nccl", "tcp://localhost:2333", world_size=self.world_size, rank=rank)
         torch.cuda.set_device(rank)
         default_dtype = torch.get_default_dtype()
+        # 构造模型和缓存时使用模型配置的精度及 CUDA 默认设备，之后恢复默认设置。
         torch.set_default_dtype(hf_config.dtype)
         torch.set_default_device("cuda")
         self.model = Qwen3ForCausalLM(hf_config)
         load_model(self.model, config.model)
         self.sampler = Sampler()
+        # 先测量模型前向的峰值显存，再用剩余预算分配 KV Cache。
         self.warmup_model()
         self.allocate_kv_cache()
         if not self.enforce_eager:
@@ -38,6 +42,7 @@ class ModelRunner:
         torch.set_default_device("cpu")
         torch.set_default_dtype(default_dtype)
 
+        # 多卡时用共享内存传递方法名和请求状态，用 Event 通知各子进程开始执行。
         if self.world_size > 1:
             if rank == 0:
                 self.shm = SharedMemory(name="nanovllm", create=True, size=2**20)
@@ -58,6 +63,7 @@ class ModelRunner:
         torch.cuda.synchronize()
         dist.destroy_process_group()
 
+    # 非零 rank 常驻命令循环；rank 0 调用模型时广播相同操作。
     def loop(self):
         while True:
             method_name, args = self.read_shm()
@@ -68,6 +74,7 @@ class ModelRunner:
     def read_shm(self):
         assert self.world_size > 1 and self.rank > 0
         self.event.wait()
+        # 共享内存前四字节保存序列化数据长度，其后保存 pickle 消息。
         n = int.from_bytes(self.shm.buf[0:4], "little")
         method_name, *args = pickle.loads(self.shm.buf[4:n+4])
         self.event.clear()
@@ -82,6 +89,7 @@ class ModelRunner:
         for event in self.event:
             event.set()
 
+    # 统一调用入口；主进程先通知其他 rank，再在本 rank 执行同一方法。
     def call(self, method_name, *args):
         if self.world_size > 1 and self.rank == 0:
             self.write_shm(method_name, *args)
@@ -97,6 +105,7 @@ class ModelRunner:
         seqs = [Sequence([0] * seq_len) for _ in range(num_seqs)]
         for seq in seqs:
             seq.num_scheduled_tokens = seq_len
+        # 用虚拟 prompt 预热前向；此时还没有缓存块，因此不写入 KV Cache。
         self.run(seqs, True)
         torch.cuda.empty_cache()
 
@@ -109,23 +118,29 @@ class ModelRunner:
         current = torch.cuda.memory_stats()["allocated_bytes.all.current"]
         num_kv_heads = hf_config.num_key_value_heads // self.world_size
         head_dim = getattr(hf_config, "head_dim", hf_config.hidden_size // hf_config.num_attention_heads)
+        # 单块字节数 = K/V 两份 × 层数 × 块大小 × 本 rank 的 KV 头数 × 头维度 × 元素字节数。
         block_bytes = 2 * hf_config.num_hidden_layers * self.block_size * num_kv_heads * head_dim * hf_config.dtype.itemsize
+        # 从显存预算中扣除已用显存和预热额外峰值，估算可容纳的块数。
         config.num_kvcache_blocks = int(total * config.gpu_memory_utilization - used - peak + current) // block_bytes
         assert config.num_kvcache_blocks > 0
+        # 缓存形状：[2, 层数, 物理块数, 每块 token 数, 本 rank KV 头数, 头维度]。
         self.kv_cache = torch.empty(2, hf_config.num_hidden_layers, config.num_kvcache_blocks, self.block_size, num_kv_heads, head_dim)
         layer_id = 0
+        # 为各 Attention 模块绑定对应层的缓存视图，所有层使用同一套物理块 ID。
         for module in self.model.modules():
             if hasattr(module, "k_cache") and hasattr(module, "v_cache"):
                 module.k_cache = self.kv_cache[0, layer_id]
                 module.v_cache = self.kv_cache[1, layer_id]
                 layer_id += 1
 
+    # 把各请求的物理块表补齐成二维张量；长度不足处用 -1 填充。
     def prepare_block_tables(self, seqs: list[Sequence]):
         max_len = max(len(seq.block_table) for seq in seqs)
         block_tables = [seq.block_table + [-1] * (max_len - len(seq.block_table)) for seq in seqs]
         block_tables = torch.tensor(block_tables, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         return block_tables
 
+    # 将不同长度的输入段拼接为一维 token 张量，用累计长度描述请求边界。
     def prepare_prefill(self, seqs: list[Sequence]):
         input_ids = []
         positions = []
@@ -136,12 +151,14 @@ class ModelRunner:
         slot_mapping = []
         block_tables = None
         for seq in seqs:
+            # 跳过已缓存前缀，只为本轮安排的 token 计算 Q/K/V；注意力可读取更长的历史 K/V。
             start = seq.num_cached_tokens
             seqlen_q = seq.num_scheduled_tokens
             end = start + seqlen_q
             seqlen_k = end
             input_ids.extend(seq[start:end])
             positions.extend(range(start, end))
+            # cu_seqlens_q/k 是累计长度数组，以 0 开头，用于变长 FlashAttention。
             cu_seqlens_q.append(cu_seqlens_q[-1] + seqlen_q)
             cu_seqlens_k.append(cu_seqlens_k[-1] + seqlen_k)
             max_seqlen_q = max(seqlen_q, max_seqlen_q)
@@ -151,6 +168,7 @@ class ModelRunner:
             start_block = start // self.block_size
             end_block = (end + self.block_size - 1) // self.block_size
             for i in range(start_block, end_block):
+                # 物理槽位 = 物理块 ID × 块大小 + 块内偏移；指示新 K/V 写入何处。
                 slot_start = seq.block_table[i] * self.block_size
                 if i == start_block:
                     slot_start += start % self.block_size
@@ -159,16 +177,20 @@ class ModelRunner:
                 else:
                     slot_end = seq.block_table[i] * self.block_size + end - i * self.block_size
                 slot_mapping.extend(range(slot_start, slot_end))
+        # 已有缓存时，K/V 历史长度大于本轮 Q 长度，需要块表读取先前计算的缓存。
         if cu_seqlens_k[-1] > cu_seqlens_q[-1]:    # prefix cache
             block_tables = self.prepare_block_tables(seqs)
+        # 先构造 CPU 锁页内存张量，再异步复制到 GPU；其余批次元数据采用相同方式。
         input_ids = torch.tensor(input_ids, dtype=torch.int64, pin_memory=True).cuda(non_blocking=True)
         positions = torch.tensor(positions, dtype=torch.int64, pin_memory=True).cuda(non_blocking=True)
         cu_seqlens_q = torch.tensor(cu_seqlens_q, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         cu_seqlens_k = torch.tensor(cu_seqlens_k, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
         slot_mapping = torch.tensor(slot_mapping, dtype=torch.int32, pin_memory=True).cuda(non_blocking=True)
+        # 通过 Context 向 Attention 和 LM Head 传递本轮缓存地址及变长序列信息。
         set_context(True, cu_seqlens_q, cu_seqlens_k, max_seqlen_q, max_seqlen_k, slot_mapping, None, block_tables)
         return input_ids, positions
 
+    # 每个请求只输入最新 token；input_ids 和 positions 的形状均为 [请求数]。
     def prepare_decode(self, seqs: list[Sequence]):
         input_ids = []
         positions = []
@@ -176,6 +198,7 @@ class ModelRunner:
         context_lens = []
         for seq in seqs:
             input_ids.append(seq.last_token)
+            # 最新 token 的绝对位置；context_lens 包含这个本轮即将写入缓存的 token。
             positions.append(len(seq) - 1)
             context_lens.append(len(seq))
             slot_mapping.append(seq.block_table[-1] * self.block_size + seq.last_block_num_tokens  - 1)
@@ -187,6 +210,7 @@ class ModelRunner:
         set_context(False, slot_mapping=slot_mapping, context_lens=context_lens, block_tables=block_tables)
         return input_ids, positions
 
+    # 每个请求一个温度值，rank 0 用它完成采样。
     def prepare_sample(self, seqs: list[Sequence]):
         temperatures = [seq.temperature for seq in seqs]
         temperatures = torch.tensor(temperatures, dtype=torch.float32, pin_memory=True).cuda(non_blocking=True)
@@ -194,23 +218,28 @@ class ModelRunner:
 
     @torch.inference_mode()
     def run_model(self, input_ids: torch.Tensor, positions: torch.Tensor, is_prefill: bool):
+        # prefill、关闭图回放或超出图支持批次大小时，走常规模型调用。
         if is_prefill or self.enforce_eager or input_ids.size(0) > 512:
             return self.model.compute_logits(self.model(input_ids, positions))
         else:
             bs = input_ids.size(0)
             context = get_context()
+            # 选择能容纳当前请求数的最小已捕获批次；多出的槽位通过元数据屏蔽。
             graph = self.graphs[next(x for x in self.graph_bs if x >= bs)]
             graph_vars = self.graph_vars
             graph_vars["input_ids"][:bs] = input_ids
             graph_vars["positions"][:bs] = positions
+            # 填充槽位设为 -1，防止 CUDA Graph 的多余 token 覆盖真实 KV Cache。
             graph_vars["slot_mapping"].fill_(-1)
             graph_vars["slot_mapping"][:bs] = context.slot_mapping
             graph_vars["context_lens"].zero_()
             graph_vars["context_lens"][:bs] = context.context_lens
             graph_vars["block_tables"][:bs, :context.block_tables.size(1)] = context.block_tables
+            # 将新输入写入固定地址的缓冲区后回放图，减少逐算子的 CPU 发射开销。
             graph.replay()
             return self.model.compute_logits(graph_vars["outputs"][:bs])
 
+    # 完整执行顺序：准备输入 → 前向与 logits → rank 0 采样 → 清理本轮上下文。
     def run(self, seqs: list[Sequence], is_prefill: bool) -> list[int]:
         input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs)
         temperatures = self.prepare_sample(seqs) if self.rank == 0 else None
@@ -219,6 +248,7 @@ class ModelRunner:
         reset_context()
         return token_ids
 
+    # 预先捕获不同 decode 批次大小的前向图；图共享固定输入、输出缓冲区。
     @torch.inference_mode()
     def capture_cudagraph(self):
         config = self.config
@@ -231,6 +261,7 @@ class ModelRunner:
         context_lens = torch.zeros(max_bs, dtype=torch.int32)
         block_tables = torch.zeros(max_bs, max_num_blocks, dtype=torch.int32)
         outputs = torch.zeros(max_bs, hf_config.hidden_size)
+        # 小批次单独捕获，较大批次按 16 递增，运行时向上匹配已捕获大小。
         self.graph_bs = [1, 2, 4, 8] + list(range(16, max_bs + 1, 16))
         self.graphs = {}
         self.graph_pool = None
@@ -239,6 +270,7 @@ class ModelRunner:
             graph = torch.cuda.CUDAGraph()
             set_context(False, slot_mapping=slot_mapping[:bs], context_lens=context_lens[:bs], block_tables=block_tables[:bs])
             outputs[:bs] = self.model(input_ids[:bs], positions[:bs])    # warmup
+            # 捕获模型隐藏状态计算；LM Head 和采样在回放之后另行执行。
             with torch.cuda.graph(graph, self.graph_pool):
                 outputs[:bs] = self.model(input_ids[:bs], positions[:bs])    # capture
             if self.graph_pool is None:

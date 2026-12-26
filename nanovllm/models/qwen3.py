@@ -11,6 +11,7 @@ from nanovllm.layers.rotary_embedding import get_rope
 from nanovllm.layers.embed_head import VocabParallelEmbedding, ParallelLMHead
 
 
+# Qwen 注意力层：合并 QKV 投影 → Q/K 归一化 → RoPE → 缓存注意力 → 输出投影。
 class Qwen3Attention(nn.Module):
 
     def __init__(
@@ -26,6 +27,7 @@ class Qwen3Attention(nn.Module):
         rope_scaling: dict | None = None,
     ) -> None:
         super().__init__()
+        # 张量并行按注意力头切分，每张 GPU 只计算自己负责的 Q 头和 KV 头。
         tp_size = dist.get_world_size()
         self.total_num_heads = num_heads
         assert self.total_num_heads % tp_size == 0
@@ -34,11 +36,13 @@ class Qwen3Attention(nn.Module):
         assert self.total_num_kv_heads % tp_size == 0
         self.num_kv_heads = self.total_num_kv_heads // tp_size
         self.head_dim = head_dim or hidden_size // self.total_num_heads
+        # Q 与 K/V 的投影宽度可不同；多个 Q 头可共享一个 KV 头，即 GQA。
         self.q_size = self.num_heads * self.head_dim
         self.kv_size = self.num_kv_heads * self.head_dim
         self.scaling = self.head_dim ** -0.5
         self.qkv_bias = qkv_bias
 
+        # 将三个线性投影合并为一次计算，本 rank 输出顺序为 [Q, K, V]。
         self.qkv_proj = QKVParallelLinear(
             hidden_size,
             self.head_dim,
@@ -46,6 +50,7 @@ class Qwen3Attention(nn.Module):
             self.total_num_kv_heads,
             bias=qkv_bias,
         )
+        # 输出投影接收本 rank 的注意力结果，行并行层通过求和恢复完整 hidden_size。
         self.o_proj = RowParallelLinear(
             self.total_num_heads * self.head_dim,
             hidden_size,
@@ -65,6 +70,7 @@ class Qwen3Attention(nn.Module):
             self.scaling,
             self.num_kv_heads,
         )
+        # 此实现根据 qkv_bias 开关决定是否启用逐头 Q/K RMSNorm。
         if not self.qkv_bias:
             self.q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
             self.k_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
@@ -74,20 +80,25 @@ class Qwen3Attention(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
     ) -> torch.Tensor:
+        # hidden_states 形状为 [本轮 token 数, hidden_size]；不同请求的 token 已展平。
         qkv = self.qkv_proj(hidden_states)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+        # 拆出头维度：Q 为 [token 数, 本 rank Q 头数, head_dim]，K/V 使用 KV 头数。
         q = q.view(-1, self.num_heads, self.head_dim)
         k = k.view(-1, self.num_kv_heads, self.head_dim)
         v = v.view(-1, self.num_kv_heads, self.head_dim)
         if not self.qkv_bias:
             q = self.q_norm(q)
             k = self.k_norm(k)
+        # 用绝对 token 位置旋转 Q/K，向注意力注入位置信息；V 不做旋转。
         q, k = self.rotary_emb(positions, q, k)
         o = self.attn(q, k, v)
+        # 将头维度展平后投影回模型隐藏维度。
         output = self.o_proj(o.flatten(1, -1))
         return output
 
 
+# 门控前馈网络：down_proj(SiLU(gate_proj(x)) * up_proj(x))。
 class Qwen3MLP(nn.Module):
 
     def __init__(
@@ -97,6 +108,7 @@ class Qwen3MLP(nn.Module):
         hidden_act: str,
     ) -> None:
         super().__init__()
+        # 合并 gate/up 投影并按输出维度切分，随后逐元素门控再做行并行降维。
         self.gate_up_proj = MergedColumnParallelLinear(
             hidden_size,
             [intermediate_size] * 2,
@@ -117,6 +129,7 @@ class Qwen3MLP(nn.Module):
         return x
 
 
+# 一个 pre-norm Transformer 层，包含注意力和 MLP 两个残差分支。
 class Qwen3DecoderLayer(nn.Module):
 
     def __init__(
@@ -149,16 +162,19 @@ class Qwen3DecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         residual: torch.Tensor | None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        # 首层建立残差；后续层把前一个 MLP 输出与残差相加，再归一化。
         if residual is None:
             hidden_states, residual = self.input_layernorm(hidden_states), hidden_states
         else:
             hidden_states, residual = self.input_layernorm(hidden_states, residual)
         hidden_states = self.self_attn(positions, hidden_states)
+        # 融合注意力输出的残差加法与 RMSNorm，返回归一化输入和更新后的残差。
         hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
         hidden_states = self.mlp(hidden_states)
         return hidden_states, residual
 
 
+# 骨干网络：token embedding → 多层 Decoder → 最终 RMSNorm。
 class Qwen3Model(nn.Module):
 
     def __init__(
@@ -179,11 +195,14 @@ class Qwen3Model(nn.Module):
         residual = None
         for layer in self.layers:
             hidden_states, residual = layer(positions, hidden_states, residual)
+        # 最终归一化前合并最后一层 MLP 输出与残差。
         hidden_states, _ = self.norm(hidden_states, residual)
         return hidden_states
 
 
+# 在骨干模型外添加词表投影，将隐藏状态转换为预测下一 token 的 logits。
 class Qwen3ForCausalLM(nn.Module):
+    # 把检查点中的独立投影映射到合并参数；loader 按 shard_id 写入对应区域。
     packed_modules_mapping = {
         "q_proj": ("qkv_proj", "q"),
         "k_proj": ("qkv_proj", "k"),
@@ -199,6 +218,7 @@ class Qwen3ForCausalLM(nn.Module):
         super().__init__()
         self.model = Qwen3Model(config)
         self.lm_head = ParallelLMHead(config.vocab_size, config.hidden_size)
+        # 配置要求权重共享时，输入 embedding 与输出 LM Head 使用同一份权重存储。
         if config.tie_word_embeddings:
             self.lm_head.weight.data = self.model.embed_tokens.weight.data
 
@@ -213,4 +233,5 @@ class Qwen3ForCausalLM(nn.Module):
         self,
         hidden_states: torch.Tensor,
     ) -> torch.Tensor:
+        # prefill 时 LM Head 只选择各请求本轮末尾的位置，避免为所有输入 token 计算词表 logits。
         return self.lm_head(hidden_states)

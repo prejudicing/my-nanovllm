@@ -5,14 +5,17 @@ from itertools import count
 from nanovllm.sampling_params import SamplingParams
 
 
+# 请求状态：等待处理、正在生成、已经完成。
 class SequenceStatus(Enum):
     WAITING = auto()
     RUNNING = auto()
     FINISHED = auto()
 
 
+# 单个请求的 CPU 侧状态；token 序列和 KV Cache 的进度分开记录。
 class Sequence:
     block_size = 256
+    # 为请求分配递增 ID，用于在不同完成顺序下恢复输出顺序。
     counter = count()
 
     def __init__(self, token_ids: list[int], sampling_params = SamplingParams()):
@@ -22,9 +25,13 @@ class Sequence:
         self.last_token = token_ids[-1]
         self.num_tokens = len(self.token_ids)
         self.num_prompt_tokens = len(token_ids)
+        # 已经完成模型计算、写入 KV Cache 的 token 数。
         self.num_cached_tokens = 0
+        # 本轮计划处理的 token 数；prefill 可为多个，decode 为一个。
         self.num_scheduled_tokens = 0
+        # 控制跨进程序列化内容；分块 prefill 期间仍需传递完整 token 序列。
         self.is_prefill = True
+        # 逻辑块下标 → 物理 KV Cache 块 ID；不要求物理块连续。
         self.block_table = []
         self.temperature = sampling_params.temperature
         self.max_tokens = sampling_params.max_tokens
@@ -53,10 +60,12 @@ class Sequence:
         return self.token_ids[self.num_prompt_tokens:]
 
     @property
+    # 对 token 数向上取整，得到容纳当前序列所需的逻辑块数。
     def num_blocks(self):
         return (self.num_tokens + self.block_size - 1) // self.block_size
 
     @property
+    # 末块已占用的 token 数，用于确定下一个待缓存 token 的物理位置。
     def last_block_num_tokens(self):
         return self.num_tokens - (self.num_blocks - 1) * self.block_size
 
@@ -64,15 +73,18 @@ class Sequence:
         assert 0 <= i < self.num_blocks
         return self.token_ids[i*self.block_size: (i+1)*self.block_size]
 
+    # 采样后立即追加 token；它的 KV 要到下一次前向时才会计算。
     def append_token(self, token_id: int):
         self.token_ids.append(token_id)
         self.last_token = token_id
         self.num_tokens += 1
 
+    # 传给张量并行子进程时精简状态：decode 只需要最新 token，无需全部历史 token。
     def __getstate__(self):
         last_state = self.last_token if not self.is_prefill else self.token_ids
         return (self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state)
 
+    # 子进程只恢复模型执行所需字段，不恢复主进程的完整调度状态。
     def __setstate__(self, state):
         self.num_tokens, self.num_prompt_tokens, self.num_cached_tokens, self.num_scheduled_tokens, self.block_table, last_state = state
         if isinstance(last_state, list):
