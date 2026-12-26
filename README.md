@@ -79,3 +79,21 @@ See `bench.py` for benchmark.
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=GeeeekExplorer/nano-vllm&type=Date)](https://www.star-history.com/#GeeeekExplorer/nano-vllm&Date)
+
+
+## Qwen3.5：批量、图片输入与张量并行
+
+本地 Qwen3.5 检查点现在可通过 `from nanovllm import LLM` 自动选择新引擎，支持文本/静态图片输入、连续调度、变长批量前向与可选单机 TP。请使用独立参考环境：
+
+```bash
+bash scripts/setup_qwen35_reference.sh
+.venv-qwen35-ref/bin/python scripts/run_qwen35_llm.py
+# 两张可见 GPU 时：添加 --tensor-parallel-size 2
+# 图文混合批次：添加 --image /path/to/image.png
+```
+
+实现与验证范围见 [批量、TP 与公共入口说明](docs/qwen35-batching-tp-llm.md)。本机已验证单卡 GPU 与双进程 CPU/Gloo；双 GPU NCCL 测试需在两卡机器运行。原 Qwen3 配置继续使用原引擎。
+
+Qwen3.5优化路径现默认启用合并投影和无padding变长批量；TP模式同时切分Embedding/LM Head词表，decode控制消息仅传本轮输入。详见[第十九步实现说明](docs/qwen35-packed-projections-vocab-ipc.md)。
+
+Qwen3.5 现可选周期性 KV 压缩、单卡 Decode CUDA Graph、块量化 FP8 文本权重加载，以及独立的贪心 MTP 原型。参见[使用方法、实验结果与限制](docs/qwen35-compression.md)。

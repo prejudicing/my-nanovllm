@@ -1,0 +1,9 @@
+# 参考环境专用；不替换项目 pyproject.toml / uv.lock。
+# 本次已验证的完整参考环境依赖快照（PyTorch/CUDA复用原环境）。
+-r qwen35-reference-environment.txt
+transformers==5.3.0
+huggingface-hub==1.33.0
+tokenizers==0.22.2
+safetensors==0.8.0
+numpy==2.5.4
+pillow==12.3.0

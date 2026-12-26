@@ -196,3 +196,7 @@ cython_debug/
 
 # 本地下载的模型权重
 /models/
+
+# 本地参考环境与数值基线产物
+/.venv-qwen35-ref/
+/artifacts/
