@@ -325,7 +325,8 @@ class Qwen35DistributedExecutor(Qwen35RequestExecutor):
         except Exception:
             self._broken = True
         finally:
-            self.states.close()
+            # 图内的 all_reduce 持有 NCCL 通信资源，必须先销毁图再关闭进程组。
+            super().close()
             if self._broken:
                 for process in self.processes:
                     if process.is_alive():
@@ -375,6 +376,8 @@ def launch(
         raise ValueError("TP仅支持CPU/Gloo或CUDA/NCCL")
     if backend not in ("gloo", "nccl") or (device.type == "cpu" and backend != "gloo"):
         raise ValueError("分布式backend与设备不兼容")
+    if kwargs.get("cuda_graph") and backend != "nccl":
+        raise ValueError("多卡 CUDA Graph 需要 NCCL")
     import json
     from types import SimpleNamespace
 

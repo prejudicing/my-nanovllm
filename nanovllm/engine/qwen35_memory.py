@@ -54,6 +54,7 @@ def memory_snapshot(engine, reset_peak):
     stats = engine.cache_stats()
     return dict(
         device=str(device),
+        graph_replays=stats["graph_replays"],
         free_bytes=free,
         total_bytes=total,
         weight_bytes=weights,

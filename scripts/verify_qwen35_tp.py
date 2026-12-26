@@ -152,10 +152,12 @@ def main():
     parser.add_argument(
         "--compression-backend", choices=("reference", "triton"), default="reference"
     )
+    parser.add_argument("--graph", action="store_true")
     args = parser.parse_args()
     ref = load_file(args.reference / "reference.safetensors")
     options = dict(
         tensor_parallel_size=args.tp,
+        cuda_graph=args.graph,
         greedy=True,
         max_requests=1,
         max_num_seqs=1,
@@ -165,7 +167,10 @@ def main():
         dtype=torch.bfloat16,
     )
     report = dict(
-        tp=args.tp, backend=args.backend, compression_backend=args.compression_backend
+        tp=args.tp,
+        graph=args.graph,
+        backend=args.backend,
+        compression_backend=args.compression_backend,
     )
     for compressed in (False, True):
         engine = Qwen35Engine.from_pretrained(
@@ -184,6 +189,11 @@ def main():
                 report["recovery"] = check_recovery(engine, prompt)
             else:
                 report["reference"] = check_reference(engine, ref)
+            if args.graph:
+                counts = [m["graph_replays"] for m in engine.memory_stats()]
+                if len(counts) != args.tp or len(set(counts)) != 1 or not counts[0]:
+                    raise AssertionError(f"各 rank Graph 重放异常 {counts}")
+                report["recovery" if compressed else "reference"]["replays"] = counts
         finally:
             engine.close()
         del engine

@@ -80,6 +80,7 @@ def main():
         nargs="+",
         default=["base", "reference", "triton"],
     )
+    parser.add_argument("--graph", action="store_true")
     args = parser.parse_args()
     if args.utilization is not None and not 0 < args.utilization < 1:
         parser.error("显存目标必须在 (0,1) 内")
@@ -120,6 +121,8 @@ def main():
                 "--output",
                 str(out),
             ]
+            if args.graph:
+                command.append("--graph")
             if args.utilization is not None:
                 command.extend(["--utilization", str(args.utilization)])
             if mode != "base":

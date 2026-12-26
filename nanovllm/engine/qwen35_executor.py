@@ -113,9 +113,9 @@ class Qwen35RequestExecutor:
         self.batching = False
         self.packed = True
 
-    def _batch_forward(self, plans, device):
+    def _batch_forward(self, plans, device, is_prefill):
         if self.packed:
-            return self._packed_forward(plans, device)
+            return self._packed_forward(plans, device, is_prefill)
         from nanovllm.engine.qwen35_step_input import step_input
 
         lengths = [len(tokens) for _, tokens, _, _ in plans]
@@ -151,7 +151,7 @@ class Qwen35RequestExecutor:
             raise RuntimeError("批量模型状态进度不一致")
         return result.logits, [(p[0].seq_id, s) for p, s in zip(plans, result.states)]
 
-    def _packed_forward(self, plans, device):
+    def _packed_forward(self, plans, device, is_prefill):
         from nanovllm.engine.qwen35_step_input import step_input
 
         lengths = [len(p[1]) for p in plans]
@@ -180,9 +180,12 @@ class Qwen35RequestExecutor:
             offset += n
         graphs = getattr(self, "graphs", None)
         if (
+            # TP worker 的精简序列没有 is_prefill。以同一轮调度消息为准，
+            # 避免一个 rank 捕获图而另一端执行普通前向。
             graphs
+            and not is_prefill
             and max(lengths) == 1
-            and all(p[2] is not None and not p[0].is_prefill for p in plans)
+            and all(p[2] is not None for p in plans)
         ):
             result = graphs.run(embeds, positions, [p[2] for p in plans])
         else:
@@ -243,7 +246,7 @@ class Qwen35RequestExecutor:
                     new_requests.append(seq.seq_id)
             device = self.model.model.embed_tokens.weight.device
             if self.batching:
-                combined, staged = self._batch_forward(plans, device)
+                combined, staged = self._batch_forward(plans, device, is_prefill)
                 return combined, staged, new_requests
             for seq, tokens, old_state, end in plans:
                 input_ids = torch.tensor([tokens], dtype=torch.int64, device=device)

@@ -53,6 +53,7 @@ def main():
     p.add_argument("--model", default="models/Qwen3.5-0.8B-reference")
     p.add_argument("--tp", type=int, choices=(1, 2), default=1)
     p.add_argument("--compressed", action="store_true")
+    p.add_argument("--graph", action="store_true")
     p.add_argument(
         "--compression-backend", choices=("reference", "triton"), default="reference"
     )
@@ -97,6 +98,7 @@ def main():
         use_paged_kv=True,
         attention_backend="flash",
         compression=policy,
+        cuda_graph=args.graph,
         gpu_memory_utilization=args.utilization,
         cache_budget_bytes=512 * 2**20 // args.tp if args.utilization is None else None,
     )
@@ -115,6 +117,12 @@ def main():
             before = engine.memory_stats(reset_peak=True)
             trial = measure_workload(engine, prompts, 16)
             after = engine.memory_stats()
+            replays = [
+                b["graph_replays"] - a["graph_replays"]
+                for a, b in zip(before, after, strict=True)
+            ]
+            if replays != [15 if args.graph else 0] * args.tp:
+                raise RuntimeError(f"各 rank 的 Decode 重放次数异常 {replays}")
             trial.update(before=before, after=after, rank0_meter=meter.report())
             if bool(meter.count) != args.compressed:
                 raise RuntimeError("压缩触发状态异常")

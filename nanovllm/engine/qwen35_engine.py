@@ -137,13 +137,8 @@ class Qwen35Engine:
         self.executor.batching = batching
         self.executor.packed = packed_batching
         if cuda_graph:
-            if (
-                attention_backend != "flash"
-                or not batching
-                or not packed_batching
-                or getattr(model, "tp_size", 1) > 1
-            ):
-                raise ValueError("CUDA Graph需要单卡packed Flash")
+            if attention_backend != "flash" or not batching or not packed_batching:
+                raise ValueError("CUDA Graph需要packed Flash")
             from nanovllm.engine.qwen35_graph import DecodeGraphs
 
             self.executor.graphs = DecodeGraphs(model, manager)

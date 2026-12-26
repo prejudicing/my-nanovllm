@@ -31,6 +31,9 @@ class _Decode:
         n = len(states)
         self.x, self.pos = torch.empty_like(x), torch.empty_like(pos)
         self.layout = manager.plan.layout
+        # TP 各层行并行的 all_reduce 随图重放。词表 gather 只有 rank 0
+        # 需要完整输出，因此整个 LM Head 放在图外，保留单卡原有捕获范围。
+        self.head = model.lm_head if getattr(model, "tp_size", 1) > 1 else None
         self.tables = torch.zeros(
             n,
             manager.plan.max_model_len // self.layout.block_size + 1,
@@ -77,18 +80,22 @@ class _Decode:
                 h = h + mixed
                 h = h + layer.mlp(layer.post_attention_layernorm(h))
                 outputs.append(new)
-            return model.lm_head(model.model.norm(h)), outputs
+            hidden = model.model.norm(h)
+            return (hidden if self.head is not None else model.lm_head(hidden)), outputs
 
         stream = torch.cuda.Stream(device=x.device)
         stream.wait_stream(torch.cuda.current_stream())
         with torch.cuda.stream(stream):
             forward()
         torch.cuda.current_stream().wait_stream(stream)
+        if self.head is not None:
+            # 只在新批大小首次捕获前对齐两个 rank，等预热的 NCCL 操作全部完成。
+            torch.distributed.barrier(device_ids=[x.device.index])
         self.graph = torch.cuda.CUDAGraph()
         # Keep captured inputs alive, including the two constant index vectors.
         self.indices = cu, owner
         with torch.cuda.graph(self.graph, stream=stream):
-            self.logits, self.outputs = forward()
+            self.output, self.outputs = forward()
 
     def fill(self, x, pos, states):
         self.x.copy_(x)
@@ -121,4 +128,5 @@ class _Decode:
                 for i, out in enumerate(self.outputs)
             )
             result.append(Qwen35ModelState(layers, s.num_tokens + 1))
-        return Qwen35BatchOutput(self.logits, tuple(result))
+        logits = self.head(self.output) if self.head is not None else self.output
+        return Qwen35BatchOutput(logits, tuple(result))

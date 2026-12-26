@@ -83,7 +83,7 @@ See `bench.py` for benchmark.
 
 ## Qwen3.5：批量、图片输入与张量并行
 
-[开发日志](docs/qwen35-dev-log.md) 按轮次记录问题复现、排查过程、修复验证与遗留事项。
+[项目总结与实测边界](docs/qwen35-resume.md)汇总四项项目成果。[开发日志](docs/qwen35-dev-log.md)按轮次记录问题复现、排查过程、修复验证与遗留事项。
 
 本地 Qwen3.5 检查点现在可通过 `from nanovllm import LLM` 自动选择新引擎，支持文本/静态图片输入、连续调度、变长批量前向与可选单机 TP。请使用独立参考环境：
 
@@ -98,7 +98,7 @@ bash scripts/setup_qwen35_reference.sh
 
 Qwen3.5优化路径现默认启用合并投影和无padding变长批量；TP模式同时切分Embedding/LM Head词表，decode控制消息仅传本轮输入。详见[第十九步实现说明](docs/qwen35-packed-projections-vocab-ipc.md)。
 
-Qwen3.5 现可选周期性 KV 压缩、单卡 Decode CUDA Graph、块量化 FP8 文本权重加载，以及独立的贪心 MTP 原型。参见[使用方法、实验结果与限制](docs/qwen35-compression.md)。
+Qwen3.5 现可选周期性 KV 压缩、[单卡与双卡 Decode CUDA Graph](docs/qwen35-tp-graph.md)、块量化 FP8 文本权重加载，以及独立的贪心 MTP 原型。参见[使用方法、实验结果与限制](docs/qwen35-compression.md)。
 
 新增[4B 双卡验证](docs/qwen35-4b.md)、[双卡分页压缩与检索实测](docs/qwen35-paged-compression.md)、[FP8 分片加载验证](docs/qwen35-fp8-validation.md)和[单卡 MTP 对照](docs/qwen35-mtp-validation.md)。压缩默认保留参考路径，使用 `compression` 字典的 `backend="triton"` 可启用批量直接写页。
 

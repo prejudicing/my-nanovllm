@@ -21,7 +21,7 @@ with LLM("models/Qwen3.5-0.8B-reference", max_model_len=16384,
 2. [模型状态](../nanovllm/models/qwen35.py)的 `num_tokens` 表示累计处理长度，`kv_length` 读取分页句柄的实际长度。逻辑长度用于输入切片与位置编码，图文位置还会叠加 MRoPE 偏移。FlashAttention 只读取物理有效长度。第 4096 个 token 处理完后保留 3072 个 KV，下一步纯文本 RoPE 位置为 4096，KV 下标为 3072。
 3. [压缩策略](../nanovllm/engine/qwen35_compression.py)在每个 Full Attention 层取本段最后一个旋转后的 Q。批量读取所有 Full Attention 层，按 GQA 分组计算 FP32 注意力概率，组内平均，历史部分做宽 7 的邻域均值。各层各 KV 头选出 2560 个高分位置，按原顺序排列并保留最近 512 个位置。每新增 1024 个位置再触发。不同头可以保留不同 token，K 与 V 成对移动，K 不重复旋转。DeltaNet 的 conv 与 recurrent 状态继续按全长更新。这是最新 Query 的 SnapKV 风格变体。
 4. [状态池](../nanovllm/engine/qwen35_cache.py)与[分页池](../nanovllm/layers/qwen35_paged_kv.py)先将压缩结果批量写入新页，整轮成功再发布并归还旧页。旧页在事务中不被覆盖，TP 失败可恢复元数据。每个请求预留最坏情况下的新旧页总量，触发间隔过短或上下文较短时可能得不偿失。回收页供池内复用，预分配显存仍归进程所有。
-5. [CUDA Graph](../nanovllm/engine/qwen35_graph.py)支持单卡 packed Flash Decode。按真实 batch size 懒捕获，最多缓存两个尺寸。每次回放前更新位置、块表、物理长度和线性状态，回放后重新绑定当前句柄。Embedding、采样、压缩与事务提交在图外。Prefill 走常规路径。
+5. [CUDA Graph](../nanovllm/engine/qwen35_graph.py)支持单卡和[双卡 NCCL](qwen35-tp-graph.md) packed Flash Decode。按真实 batch size 懒捕获，最多缓存两个尺寸。每次回放前更新位置、块表、物理长度和线性状态，回放后重新绑定当前句柄。Embedding、采样、压缩与事务提交在图外。Prefill 走常规路径。
 6. [FP8 加载](../nanovllm/models/qwen35_fp8.py)支持配置 `quantization_config.quant_method=fp8` 的文本二维块量化权重及 `weight_scale_inv`，默认块大小 128×128。按全局行列定位 scale，先分片再分段反量化，支持跨文件 scale 和非对齐 TP 边界。使用目标浮点精度计算。视觉、MTP 使用浮点权重。测试为合成 FP8 检查点和双进程 Gloo，尚无官方 FP8 全尺寸权重或双 GPU NCCL 数据。
 7. [MTP](../nanovllm/engine/qwen35_mtp.py)提供独立单请求文本贪心原型。使用检查点 15 个 MTP 参数和共享词表。草稿头提出一个 token，目标模型并行验证当前 token 和候选，命中时可额外输出一个 token。拒绝时丢弃分支，从只读快照重算合法前缀。使用单独的连续状态，不与批调度、分页压缩、TP、图回放组合。实际短例 6 次接受，12 个输出 token 与普通贪心完全一致；另有强制拒绝测试。未证明加速。
 
