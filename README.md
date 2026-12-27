@@ -83,6 +83,8 @@ See `bench.py` for benchmark.
 
 ## Qwen3.5：批量、图片输入与张量并行
 
+[双 A800 官方 vLLM 对照](docs/qwen35-official.md)记录 Qwen3.5-4B 的吞吐、活跃 KV 页和满批容量。另见[双卡 Graph 与压缩验收](docs/qwen35-a800.md)。
+
 [项目总结与实测边界](docs/qwen35-resume.md)汇总四项项目成果。[开发日志](docs/qwen35-dev-log.md)按轮次记录问题复现、排查过程、修复验证与遗留事项。
 
 本地 Qwen3.5 检查点现在可通过 `from nanovllm import LLM` 自动选择新引擎，支持文本/静态图片输入、连续调度、变长批量前向与可选单机 TP。请使用独立参考环境：
