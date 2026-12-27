@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="950" height="475" viewBox="0 0 950 475" font-family="Arial,sans-serif" fill="#192e43"><rect width="950" height="475" fill="#f7fafc"/>
+<text x="25" y="36" font-size="21" font-weight="700">Qwen3.5-0.8B   /   2 × A800 80 GB   /   TP=2   /   CUDA Graph</text>
+<rect x="25" y="56" width="20" height="11" rx="2" fill="#456689"/>
+<text x="52" y="67" font-size="14" font-weight="400">Uncompressed</text>
+<rect x="195" y="56" width="20" height="11" rx="2" fill="#008773"/>
+<text x="222" y="67" font-size="14" font-weight="400">Triton KV compression</text>
+<text x="25" y="103" font-size="15" font-weight="700">Input × batch</text>
+<text x="170" y="103" font-size="15" font-weight="700">Live KV including staging (MiB)</text>
+<text x="560" y="103" font-size="15" font-weight="700">Decode throughput (tokens/s)</text>
+<text x="25" y="140" font-size="15" font-weight="600">4K × 2</text>
+<rect x="170" y="122" width="18.80625" height="11" rx="2" fill="#456689"/>
+<text x="194.80625" y="132" font-size="13" font-weight="400">102</text>
+<rect x="560" y="122" width="154.16995029419314" height="11" rx="2" fill="#456689"/>
+<text x="720.1699502941931" y="132" font-size="13" font-weight="400">224.7</text>
+<rect x="170" y="138" width="21.01875" height="11" rx="2" fill="#008773"/>
+<text x="197.01875" y="148" font-size="13" font-weight="400">114</text>
+<rect x="560" y="138" width="155.48639567879206" height="11" rx="2" fill="#008773"/>
+<text x="721.4863956787921" y="148" font-size="13" font-weight="400">226.6</text>
+<text x="25" y="191" font-size="15" font-weight="600">8K × 2</text>
+<rect x="170" y="173" width="36.50625" height="11" rx="2" fill="#456689"/>
+<text x="212.50625" y="183" font-size="13" font-weight="400">198</text>
+<rect x="560" y="173" width="154.77620625574318" height="11" rx="2" fill="#456689"/>
+<text x="720.7762062557432" y="183" font-size="13" font-weight="400">225.6</text>
+<rect x="170" y="189" width="21.01875" height="11" rx="2" fill="#008773"/>
+<text x="197.01875" y="199" font-size="13" font-weight="400">114</text>
+<rect x="560" y="189" width="155.28070315228496" height="11" rx="2" fill="#008773"/>
+<text x="721.280703152285" y="199" font-size="13" font-weight="400">226.3</text>
+<text x="25" y="242" font-size="15" font-weight="600">16K × 2</text>
+<rect x="170" y="224" width="71.90625" height="11" rx="2" fill="#456689"/>
+<text x="247.90625" y="234" font-size="13" font-weight="400">390</text>
+<rect x="560" y="224" width="151.945870875327" height="11" rx="2" fill="#456689"/>
+<text x="717.945870875327" y="234" font-size="13" font-weight="400">221.5</text>
+<rect x="170" y="240" width="21.01875" height="11" rx="2" fill="#008773"/>
+<text x="197.01875" y="250" font-size="13" font-weight="400">114</text>
+<rect x="560" y="240" width="154.90360130859034" height="11" rx="2" fill="#008773"/>
+<text x="720.9036013085904" y="250" font-size="13" font-weight="400">225.8</text>
+<text x="25" y="293" font-size="15" font-weight="600">32K × 2</text>
+<rect x="170" y="275" width="142.70625" height="11" rx="2" fill="#456689"/>
+<text x="318.70625" y="285" font-size="13" font-weight="400">774</text>
+<rect x="560" y="275" width="148.80498668512476" height="11" rx="2" fill="#456689"/>
+<text x="714.8049866851247" y="285" font-size="13" font-weight="400">216.9</text>
+<rect x="170" y="291" width="21.01875" height="11" rx="2" fill="#008773"/>
+<text x="197.01875" y="301" font-size="13" font-weight="400">114</text>
+<rect x="560" y="291" width="155.83277085672603" height="11" rx="2" fill="#008773"/>
+<text x="721.832770856726" y="301" font-size="13" font-weight="400">227.1</text>
+<text x="25" y="344" font-size="15" font-weight="600">8K × 8</text>
+<rect x="170" y="326" width="146.025" height="11" rx="2" fill="#456689"/>
+<text x="322.025" y="336" font-size="13" font-weight="400">792</text>
+<rect x="560" y="326" width="282.9122785967313" height="11" rx="2" fill="#456689"/>
+<text x="848.9122785967313" y="336" font-size="13" font-weight="400">412.4</text>
+<rect x="170" y="342" width="60.84375" height="11" rx="2" fill="#008773"/>
+<text x="236.84375" y="352" font-size="13" font-weight="400">330</text>
+<rect x="560" y="342" width="281.9174285391897" height="11" rx="2" fill="#008773"/>
+<text x="847.9174285391897" y="352" font-size="13" font-weight="400">410.9</text>
+<text x="25" y="395" font-size="15" font-weight="600">8K × 16</text>
+<rect x="170" y="377" width="292.05" height="11" rx="2" fill="#456689"/>
+<text x="468.05" y="387" font-size="13" font-weight="400">1584</text>
+<rect x="560" y="377" width="244.93159471863208" height="11" rx="2" fill="#456689"/>
+<text x="810.9315947186321" y="387" font-size="13" font-weight="400">357.0</text>
+<rect x="170" y="393" width="115.05" height="11" rx="2" fill="#008773"/>
+<text x="291.05" y="403" font-size="13" font-weight="400">624</text>
+<rect x="560" y="393" width="234.7442998827881" height="11" rx="2" fill="#008773"/>
+<text x="800.7442998827881" y="403" font-size="13" font-weight="400">342.2</text>
+<text x="25" y="453" font-size="14" font-weight="400">BF16  •  16 generated tokens per request  •  2 warm-ups + 5 trials  •  4096 MiB cache budget per GPU</text>
+</svg>
